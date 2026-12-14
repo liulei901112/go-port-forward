@@ -2,6 +2,7 @@ package forward
 
 import (
 	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -376,16 +377,18 @@ func assertTCPDialSucceeds(t *testing.T, port int) {
 }
 
 type countingStore struct {
-	mu    sync.Mutex
-	rules map[string]*models.ForwardRule
-	listN int
-	getN  int
-	saveN int
-	delN  int
+	mu      sync.Mutex
+	rules   map[string]*models.ForwardRule
+	samples []models.StatsSample
+	totals  models.StatsTotalsSnapshot
+	listN   int
+	getN    int
+	saveN   int
+	delN    int
 }
 
 func newCountingStore(seed ...*models.ForwardRule) *countingStore {
-	s := &countingStore{rules: make(map[string]*models.ForwardRule, len(seed))}
+	s := &countingStore{rules: make(map[string]*models.ForwardRule, len(seed)), totals: models.StatsTotalsSnapshot{Rules: make(map[string]models.StatsTotals)}}
 	for _, rule := range seed {
 		s.rules[rule.ID] = cloneRule(rule)
 	}
@@ -433,6 +436,52 @@ func (s *countingStore) DeleteRule(id string) error {
 	return nil
 }
 
+func (s *countingStore) RecordStats(sample models.StatsSample) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.samples = append(s.samples, sample)
+	s.totals.Global.BytesIn += sample.BytesIn
+	s.totals.Global.BytesOut += sample.BytesOut
+	s.totals.Global.Conns += sample.Conns
+	for _, delta := range sample.Rules {
+		if delta.ID == "" {
+			continue
+		}
+		totals := s.totals.Rules[delta.ID]
+		totals.BytesIn += delta.BytesIn
+		totals.BytesOut += delta.BytesOut
+		totals.Conns += delta.Conns
+		s.totals.Rules[delta.ID] = totals
+	}
+	return nil
+}
+
+func (s *countingStore) QueryStats(_, _ time.Time, _ models.StatsGranularity, _ int64) ([]models.StatsBucketRow, error) {
+	return nil, nil
+}
+
+func (s *countingStore) LoadTotals() (models.StatsTotalsSnapshot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshot := models.StatsTotalsSnapshot{Global: s.totals.Global, Rules: make(map[string]models.StatsTotals, len(s.totals.Rules))}
+	for id, totals := range s.totals.Rules {
+		snapshot.Rules[id] = totals
+	}
+	return snapshot, nil
+}
+
+func (s *countingStore) DeleteRuleStats(ruleID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.totals.Rules, ruleID)
+	return nil
+}
+
+func (s *countingStore) Backup(w io.Writer) error {
+	_, err := w.Write([]byte("snapshot"))
+	return err
+}
+
 func (s *countingStore) Close() error { return nil }
 
 func (s *countingStore) listCalls() int {
@@ -445,4 +494,62 @@ func (s *countingStore) getCalls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.getN
+}
+
+func TestManagerLoadsPersistedStatsAfterRestart(t *testing.T) {
+	logger.L = zap.NewNop()
+	store, err := storage.Open(filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	rule := &models.ForwardRule{
+		ID: "persisted-stats", Name: "persisted", ListenAddr: "127.0.0.1",
+		ListenPort: freeForwardPort(t), Protocol: models.ProtocolTCP,
+		TargetAddr: "127.0.0.1", TargetPort: freeForwardPort(t), Enabled: false,
+	}
+	if err := store.SaveRule(rule); err != nil {
+		t.Fatalf("save rule: %v", err)
+	}
+	if err := store.RecordStats(models.StatsSample{
+		Time: time.Now(), BytesIn: 100, BytesOut: 200, Conns: 4,
+		Rules: []models.RuleStatsDelta{{ID: rule.ID, Name: rule.Name, BytesIn: 100, BytesOut: 200, Conns: 4}},
+	}); err != nil {
+		t.Fatalf("record stats: %v", err)
+	}
+
+	mgr, err := NewManager(store, config.ForwardConfig{DialTimeout: 1, UDPTimeout: 30, BufferSize: 4096, PoolSize: 8})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	got, err := mgr.GetRule(rule.ID)
+	if err != nil {
+		t.Fatalf("get rule: %v", err)
+	}
+	if got.BytesIn != 100 || got.BytesOut != 200 || got.TotalConns != 4 {
+		t.Fatalf("persisted stats were not restored: %+v", got)
+	}
+
+	// A sample with no traffic must not change the restored counters.
+	mgr.sampleStats()
+	got, err = mgr.GetRule(rule.ID)
+	if err != nil {
+		t.Fatalf("get rule after sample: %v", err)
+	}
+	if got.BytesIn != 100 || got.BytesOut != 200 || got.TotalConns != 4 {
+		t.Fatalf("counts changed without traffic: %+v", got)
+	}
+}
+
+func freeForwardPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for free port: %v", err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
 }

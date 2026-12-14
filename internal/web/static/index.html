@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>Port Forward Manager</title>
-  <link rel="icon" href="/images/favicon.ico"/>
+  <title>端口转发管理</title>
+  <link rel="icon" href="/images/favicon.ico?v=2"/>
   <!-- CSS load order: bootstrap → bootstrap-icons → theme → app → user-theme -->
   <link rel="stylesheet" href="/css/lib/bootstrap.min.css"/>
   <link rel="stylesheet" href="/css/lib/bootstrap-icons.css"/>
@@ -36,25 +36,21 @@
   <!-- ── Sidebar ── -->
   <aside class="layout__sidebar" x-data="{collapsed: false}">
     <div class="sidebar__brand">
-      <img src="/images/logo.png" class="sidebar__brand-logo" alt="logo"/>
-      <span class="sidebar__brand-text fw-bold">Port Forward</span>
+      <img src="/images/logo.png?v=2" class="sidebar__brand-logo" alt="logo"/>
+      <span class="sidebar__brand-text fw-bold" x-text="t('端口转发','Port Forward')"></span>
     </div>
     <nav class="sidebar__nav">
-      <a href="#" class="sidebar__link sidebar__link--active" @click.prevent>
+      <a href="#" class="sidebar__link sidebar__link--active" :class="{'sidebar__link--active': view === 'stats'}" @click.prevent="switchView('stats')">
+        <i class="bi bi-graph-up sidebar__link-icon"></i>
+        <span class="sidebar__link-text" x-text="t('统计概览','Overview')"></span>
+      </a>
+      <a href="#" class="sidebar__link" :class="{'sidebar__link--active': view === 'rules'}" @click.prevent="switchView('rules')">
         <i class="bi bi-diagram-3 sidebar__link-icon"></i>
         <span class="sidebar__link-text" x-text="t('转发规则','Rules')"></span>
-      </a>
-      <a href="#" class="sidebar__link" @click.prevent="showAddModal()">
-        <i class="bi bi-plus-circle sidebar__link-icon"></i>
-        <span class="sidebar__link-text" x-text="t('添加规则','Add Rule')"></span>
       </a>
       <a href="#" class="sidebar__link" style="display:none" x-show="canShowWSLImport" @click.prevent="showWSLModal()">
         <i class="bi bi-terminal sidebar__link-icon"></i>
         <span class="sidebar__link-text" x-text="t('WSL2 导入','WSL2 Import')"></span>
-      </a>
-      <a href="#" class="sidebar__link" @click.prevent="showDiagnosticsModal()">
-        <i class="bi bi-activity sidebar__link-icon"></i>
-        <span class="sidebar__link-text" x-text="t('运行诊断','Diagnostics')"></span>
       </a>
     </nav>
     <!-- Language & Theme toggle at bottom -->
@@ -78,22 +74,22 @@
       <button class="header__toggle" onclick="toggleSidebar()" :title="t('折叠侧边栏','Toggle Sidebar')">
         <i class="bi bi-list"></i>
       </button>
-      <span class="header__breadcrumb ms-3 fw-semibold" x-text="t('端口转发管理','Port Forward Manager')"></span>
+      <span class="header__breadcrumb ms-3 fw-semibold" x-text="view === 'stats' ? t('统计概览','Overview') : t('端口转发管理','Port Forward Manager')"></span>
       <div class="header__spacer"></div>
       <div class="header__actions gap-2">
         <!-- Quick stats chips -->
         <span class="badge text-bg-secondary rounded-pill px-3"><span x-text="t('规则','Rules')"></span> <strong x-text="stats.total_rules||0"></strong></span>
         <span class="badge text-bg-success rounded-pill px-3"><span x-text="t('运行中','Active')"></span> <strong x-text="stats.active_rules||0"></strong></span>
-        <span class="badge text-bg-info rounded-pill px-3">↑ <span x-text="fmtBytes(stats.total_bytes_in)"></span></span>
-        <span class="badge text-bg-primary rounded-pill px-3">↓ <span x-text="fmtBytes(stats.total_bytes_out)"></span></span>
+        <span class="badge text-bg-info rounded-pill px-3" :title="t('本次运行 / 累计','This run / all-time')">↑ <span x-text="fmtBytes(stats.total_bytes_in)"></span><span class="d-none d-xl-inline opacity-75"> / <span x-text="fmtBytes(dashCumulative.bytes_in)"></span></span></span>
+        <span class="badge text-bg-primary rounded-pill px-3" :title="t('本次运行 / 累计','This run / all-time')">↓ <span x-text="fmtBytes(stats.total_bytes_out)"></span><span class="d-none d-xl-inline opacity-75"> / <span x-text="fmtBytes(dashCumulative.bytes_out)"></span></span></span>
         <button class="btn btn-sm btn-primary btn-icon ms-2" @click="showAddModal()">
           <i class="bi bi-plus-lg"></i><span x-text="t('添加规则','Add Rule')"></span>
         </button>
         <button class="btn btn-sm btn-outline-secondary btn-icon" style="display:none" x-show="canShowWSLImport" @click="showWSLModal()">
           <i class="bi bi-terminal"></i><span class="d-none d-md-inline">WSL2</span>
         </button>
-        <button class="btn btn-sm btn-outline-secondary btn-icon" @click="showDiagnosticsModal()" :title="t('运行诊断','Diagnostics')">
-          <i class="bi bi-activity"></i><span class="d-none d-lg-inline" x-text="t('诊断','Diag')"></span>
+        <button class="btn btn-sm btn-outline-info btn-icon" @click="showDiagnosticsModal()" :title="t('运行诊断','Diagnostics')">
+          <i class="bi bi-activity"></i><span class="d-none d-lg-inline" x-text="t('运行诊断','Diagnostics')"></span>
         </button>
         <button class="btn btn-sm btn-outline-secondary" @click="refresh()" :title="t('刷新','Refresh')">
           <i class="bi bi-arrow-clockwise" :class="{'spin': loading}"></i>
@@ -105,6 +101,124 @@
     <main class="layout__content">
       <div class="p-content">
 
+        <!-- ── Statistics overview (default homepage) ── -->
+        <div x-show="view === 'stats'" x-cloak>
+          <div class="stats-toolbar d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
+            <div>
+              <div class="d-flex align-items-center gap-2 flex-wrap">
+                <h5 class="mb-0 fw-semibold" x-text="t('实时流量与连接统计','Traffic & connection overview')"></h5>
+                <span class="stats-live-dot" :class="sseConnected ? 'stats-live-dot--online' : 'stats-live-dot--offline'"
+                      :title="sseConnected ? t('实时连接','Live') : t('轮询模式','Polling')"></span>
+                <span x-show="statsRuleId" style="display:none">
+                  <span class="badge text-bg-light border d-inline-flex align-items-center gap-1">
+                    <span x-text="t('规则','Rule') + ': ' + statsRuleName"></span>
+                    <button type="button" class="btn-close btn-close-sm" @click="clearRuleStatsFilter()"
+                            :title="t('清除规则筛选','Clear rule filter')"></button>
+                  </span>
+                </span>
+              </div>
+              <div class="text-muted small mt-1" x-text="t('每 10 秒采样并持久化，查询粒度随范围自动调整，历史数据按保留策略清理。','Sampled every 10s and persisted; granularity adapts to the range and history is pruned by retention.')"></div>
+              <div class="text-muted small mt-1" x-show="statsData" style="display:none">
+                <span x-text="t('累计','All-time')"></span>:
+                <span>↑ <span x-text="fmtBytes(statsData?.cumulative?.bytes_in)"></span></span>
+                <span class="ms-1">↓ <span x-text="fmtBytes(statsData?.cumulative?.bytes_out)"></span></span>
+                <span class="ms-1">· <span x-text="t('连接','Conns')"></span> <span x-text="fmtNumber(statsData?.cumulative?.total_conns)"></span></span>
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <button type="button" class="btn btn-sm btn-outline-secondary btn-icon" @click="exportStatsCsv()">
+                <i class="bi bi-download"></i><span x-text="t('导出 CSV','Export CSV')"></span>
+              </button>
+              <div class="btn-group btn-group-sm" role="group" aria-label="stats range">
+                <template x-for="r in ['15m','1h','1d','3d','7d','30d','90d']" :key="r">
+                  <button type="button" class="btn" :class="statsRange === r ? 'btn-primary' : 'btn-outline-secondary'"
+                          @click="setStatsRange(r)" x-text="rangeLabel(r)"></button>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <div class="row g-3 mb-3">
+            <div class="col-6 col-lg-3">
+              <div class="stat-card">
+                <div class="stat-card__icon stat-card__icon--info"><i class="bi bi-arrow-up-circle"></i></div>
+                <div class="stat-card__value" x-text="fmtBytes(statsData?.summary?.bytes_in)"></div>
+                <div class="stat-card__label" x-text="t('区间上行','Inbound')"></div>
+              </div>
+            </div>
+            <div class="col-6 col-lg-3">
+              <div class="stat-card">
+                <div class="stat-card__icon stat-card__icon--success"><i class="bi bi-arrow-down-circle"></i></div>
+                <div class="stat-card__value" x-text="fmtBytes(statsData?.summary?.bytes_out)"></div>
+                <div class="stat-card__label" x-text="t('区间下行','Outbound')"></div>
+              </div>
+            </div>
+            <div class="col-6 col-lg-3">
+              <div class="stat-card">
+                <div class="stat-card__icon stat-card__icon--warning"><i class="bi bi-link-45deg"></i></div>
+                <div class="stat-card__value" x-text="fmtNumber(statsData?.summary?.conns)"></div>
+                <div class="stat-card__label" x-text="t('区间连接数','Connections')"></div>
+              </div>
+            </div>
+            <div class="col-6 col-lg-3">
+              <div class="stat-card">
+                <div class="stat-card__icon stat-card__icon--primary"><i class="bi bi-people"></i></div>
+                <div class="stat-card__value" x-text="fmtNumber(statsData?.summary?.active_conns)"></div>
+                <div class="stat-card__label" x-text="t('峰值活跃连接','Peak active')"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="row g-3">
+            <div class="col-12 col-xl-6">
+              <div class="chart-card">
+                <div class="chart-card__head">
+                  <span x-text="t('网络流量','Network traffic')"></span>
+                  <span class="chart-card__legend">
+                    <i style="background:var(--color-info)"></i><span x-text="t('上行速率','Upload')"></span>
+                    <i style="background:var(--color-success)"></i><span x-text="t('下行速率','Download')"></span>
+                  </span>
+                </div>
+                <div class="chart-card__body"><svg id="chart-traffic"></svg></div>
+              </div>
+            </div>
+            <div class="col-12 col-xl-6">
+              <div class="chart-card">
+                <div class="chart-card__head">
+                  <span x-text="t('连接数','Connections')"></span>
+                  <span class="chart-card__legend">
+                    <i style="background:var(--color-primary)"></i><span x-text="t('活跃连接','Active')"></span>
+                    <i style="background:var(--color-warning)"></i><span x-text="t('新建连接','New')"></span>
+                  </span>
+                </div>
+                <div class="chart-card__body"><svg id="chart-connections"></svg></div>
+              </div>
+            </div>
+            <div class="col-12 col-xl-6">
+              <div class="chart-card">
+                <div class="chart-card__head">
+                  <span x-text="t('区间累计流量','Cumulative traffic')"></span>
+                  <span class="chart-card__legend">
+                    <i style="background:var(--color-primary)"></i><span x-text="t('累计字节','Total bytes')"></span>
+                  </span>
+                </div>
+                <div class="chart-card__body"><svg id="chart-cumulative"></svg></div>
+              </div>
+            </div>
+            <div class="col-12 col-xl-6" x-show="!statsRuleId">
+              <div class="chart-card">
+                <div class="chart-card__head">
+                  <span x-text="t('规则流量排行','Top rules by traffic')"></span>
+                  <span class="chart-card__legend" x-text="t('按区间总流量排序','Sorted by total bytes')"></span>
+                </div>
+                <div class="chart-card__body"><svg id="chart-ranking"></svg></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── Forward rules view ── -->
+        <div x-show="view === 'rules'" x-cloak>
         <!-- Stat cards row -->
         <div class="row g-3 mb-4">
           <div class="col-6 col-md-3">
@@ -126,6 +240,7 @@
               <div class="stat-card__icon stat-card__icon--info"><i class="bi bi-arrow-up-circle"></i></div>
               <div class="stat-card__value" x-text="fmtBytes(stats.total_bytes_in)"></div>
               <div class="stat-card__label" x-text="t('总流入','Inbound')"></div>
+              <div class="text-muted small mt-1" x-text="t('累计 ','All-time ') + fmtBytes(dashCumulative.bytes_in)"></div>
             </div>
           </div>
           <div class="col-6 col-md-3">
@@ -133,6 +248,7 @@
               <div class="stat-card__icon stat-card__icon--warning"><i class="bi bi-arrow-down-circle"></i></div>
               <div class="stat-card__value" x-text="fmtBytes(stats.total_bytes_out)"></div>
               <div class="stat-card__label" x-text="t('总流出','Outbound')"></div>
+              <div class="text-muted small mt-1" x-text="t('累计 ','All-time ') + fmtBytes(dashCumulative.bytes_out)"></div>
             </div>
           </div>
         </div>
@@ -145,6 +261,16 @@
               <input class="form-control form-control-sm" type="search" :placeholder="t('搜索规则名称…','Search rules…')" x-model="search"/>
             </div>
             <div class="table-container__actions">
+              <button class="btn btn-sm btn-outline-secondary btn-icon" @click="exportRules()" :title="t('导出规则','Export rules')">
+                <i class="bi bi-download"></i><span class="d-none d-lg-inline" x-text="t('导出规则','Export')"></span>
+              </button>
+              <button class="btn btn-sm btn-outline-secondary btn-icon" @click="triggerRuleImport()" :title="t('导入规则','Import rules')">
+                <i class="bi bi-upload"></i><span class="d-none d-lg-inline" x-text="t('导入规则','Import')"></span>
+              </button>
+              <button class="btn btn-sm btn-outline-secondary btn-icon" @click="downloadDB()" :title="t('备份数据库','Backup database')">
+                <i class="bi bi-database-down"></i><span class="d-none d-lg-inline" x-text="t('备份数据库','Backup')"></span>
+              </button>
+              <input type="file" id="ruleImportFile" class="d-none" accept=".json,application/json" @change="importRules($event)"/>
               <button class="btn btn-sm btn-primary btn-icon" @click="showAddModal()">
                 <i class="bi bi-plus-lg"></i><span x-text="t('添加','Add')"></span>
               </button>
@@ -189,11 +315,20 @@
                         <span x-text="statusLabel(r.status)"></span>
                       </span>
                     </td>
-                    <td class="small" x-text="fmtBytes(r.bytes_in)"></td>
-                    <td class="small" x-text="fmtBytes(r.bytes_out)"></td>
+                    <td class="small">
+                      <div x-text="fmtBytes(r.bytes_in)"></div>
+                      <div class="text-muted" style="font-size:.7rem" x-text="t('累计 ','All-time ') + fmtBytes(ruleCumulative[r.id]?.bytes_in)"></div>
+                    </td>
+                    <td class="small">
+                      <div x-text="fmtBytes(r.bytes_out)"></div>
+                      <div class="text-muted" style="font-size:.7rem" x-text="t('累计 ','All-time ') + fmtBytes(ruleCumulative[r.id]?.bytes_out)"></div>
+                    </td>
                     <td class="small"><span x-text="r.active_conns"></span>/<span x-text="r.total_conns"></span></td>
                     <td>
                       <div class="d-flex gap-1">
+                        <button class="btn btn-xs btn-outline-info" @click="showRuleStats(r)" :title="t('查看统计','Statistics')">
+                          <i class="bi bi-graph-up"></i>
+                        </button>
                         <button class="btn btn-xs btn-outline-secondary" @click="editRule(r)" :title="t('编辑','Edit')">
                           <i class="bi bi-pencil"></i>
                         </button>
@@ -221,12 +356,13 @@
             </table>
           </div>
         </div><!-- /table-container -->
+        </div><!-- /rules view -->
 
       </div><!-- /p-content -->
     </main>
 
     <footer class="layout__footer text-center">
-      Port Forward Manager &copy; 2025 &nbsp;|&nbsp; <span x-text="t('乾擎科技开源工具链','QianQing Open Source Toolchain')"></span>
+      <span x-text="t('端口转发管理','Port Forward Manager')"></span> &copy; 2025 &nbsp;|&nbsp; <span x-text="t('乾擎科技开源工具链','QianQing Open Source Toolchain')"></span>
     </footer>
   </div><!-- /layout__main -->
 </div><!-- /layout -->
@@ -328,10 +464,12 @@
             <div class="loading-spinner__icon"></div>
             <span class="loading-spinner__text" x-text="t('正在查询端口…','Loading ports…')"></span>
           </div>
-          <div class="mb-2 d-flex align-items-center gap-2" x-show="wslPorts.length > 0 && !wslLoading">
-            <button class="btn btn-xs btn-outline-secondary" @click="wslSelectAll()" x-text="t('全选','All')"></button>
-            <button class="btn btn-xs btn-outline-secondary" @click="wslSelected=[]" x-text="t('清空','Clear')"></button>
-            <span class="text-muted small"><span x-text="t('已选','Selected')"></span> <span x-text="wslSelected.length"></span> <span x-text="t('项','item(s)')"></span></span>
+          <div x-show="wslPorts.length > 0 && !wslLoading" style="display:none">
+            <div class="mb-2 d-flex align-items-center gap-2">
+              <button class="btn btn-xs btn-outline-secondary" @click="wslSelectAll()" x-text="t('全选','All')"></button>
+              <button class="btn btn-xs btn-outline-secondary" @click="wslSelected=[]" x-text="t('清空','Clear')"></button>
+              <span class="text-muted small"><span x-text="t('已选','Selected')"></span> <span x-text="wslSelected.length"></span> <span x-text="t('项','item(s)')"></span></span>
+            </div>
           </div>
         </div>
         <!-- 滚动区域：端口列表 -->
@@ -710,6 +848,8 @@
      ============================================================ -->
 <script src="/js/lib/bootstrap.bundle.min.js"></script>
 <script src="/js/lib/htmx.min.js"></script>
+<script src="/js/lib/d3.min.js"></script>
+<script src="/js/stats.js"></script>
 <script src="/js/lib/alpine-collapse.min.js" defer></script>
 <script src="/js/secure-store.js"></script>
 <script src="/js/lib/alpine.min.js" defer></script>
@@ -743,6 +883,14 @@ document.head.appendChild(_style)
 
 function portForwardApp() {
   return {
+    view: 'stats',
+    statsRange: '15m',
+    statsData: null,
+    dashCumulative: { bytes_in: 0, bytes_out: 0, total_conns: 0 },
+    ruleCumulative: {},
+    statsRuleId: '',
+    statsRuleName: '',
+    sseConnected: false,
     rules: [],
     stats: {},
     search: '',
@@ -774,6 +922,12 @@ function portForwardApp() {
 	    _diagnosticsVisible: false,
 	    _refreshTimer: null,
 	    _refreshInFlight: false,
+	    _statsTimer: null,
+	    _statsInFlight: false,
+	    _statsStream: null,
+	    _statsRefreshTimer: null,
+	    _statsRetryTimer: null,
+	    _statsTick: 0,
 	    _focusedRuleTimer: null,
 
     get filteredRules() {
@@ -792,6 +946,7 @@ function portForwardApp() {
 	    },
 
     async init() {
+      this.updateDocumentTitle()
       this._ruleModal = new bootstrap.Modal(document.getElementById('ruleModal'))
       this._wslModal  = new bootstrap.Modal(document.getElementById('wslModal'))
 	      const diagnosticsModalEl = document.getElementById('diagnosticsModal')
@@ -805,11 +960,23 @@ function portForwardApp() {
 	        this._diagnosticsVisible = false
 	        this.stopDiagnosticsRefresh()
 	      })
-	      await Promise.all([this.refresh(), this.loadWSLCapability()])
+	      await Promise.all([this.refresh(), this.loadWSLCapability(), this.loadStatsHistory()])
+	      this.connectStatsStream()
 	      this._refreshTimer = setInterval(() => this.refresh({ background: true }), 8000)
+	      this._statsTimer = setInterval(() => {
+	        if (this.view !== 'stats' || document.hidden) return
+	        this._statsTick = (this._statsTick || 0) + 1
+	        // SSE 已连接时仅每 60 秒全量对齐一次，其余情况保持 15 秒轮询
+	        if (!this.sseConnected || this._statsTick % 4 === 0) this.loadStatsHistory({ background: true })
+	      }, 15000)
 	      document.addEventListener('visibilitychange', () => {
 	        if (!document.hidden) this.refresh({ background: true })
+	        if (this.view === 'stats' && !document.hidden) this.loadStatsHistory({ background: true })
 	        if (this._diagnosticsVisible && !document.hidden) this.loadDiagnostics({ background: true })
+	      })
+	      window.addEventListener('beforeunload', () => {
+	        if (this._statsStream) this._statsStream.close()
+	        if (this._statsRetryTimer) clearTimeout(this._statsRetryTimer)
 	      })
     },
 
@@ -830,6 +997,239 @@ function portForwardApp() {
 	      }
 	    },
 
+	    switchView(view) {
+	      this.view = view
+	      if (view === 'stats') this.loadStatsHistory()
+	    },
+
+	    setStatsRange(range) {
+	      if (this.statsRange === range) return
+	      this.statsRange = range
+	      this.loadStatsHistory()
+	    },
+
+	    rangeLabel(range) {
+	      return ({
+	        '15m': this.t('15 分钟','15m'),
+	        '1h': this.t('1 小时','1h'),
+	        '1d': this.t('1 天','1d'),
+	        '3d': this.t('3 天','3d'),
+	        '7d': this.t('7 天','7d'),
+	        '30d': this.t('30 天','30d'),
+	        '90d': this.t('90 天','90d')
+	      })[range] || range
+	    },
+
+	    async loadStatsHistory(options = {}) {
+	      const background = !!options.background
+	      if (background && document.hidden) return
+	      if (this._statsInFlight) return
+	      this._statsInFlight = true
+	      try {
+	        let url = '/api/stats/history?range=' + encodeURIComponent(this.statsRange)
+	        if (this.statsRuleId) url += '&rule_id=' + encodeURIComponent(this.statsRuleId)
+	        const res = await fetch(url, { cache: 'no-store' })
+	        if (!res.ok) return
+	        const d = await res.json()
+	        if (d.success && d.data) {
+	          this.statsData = d.data
+	          if (d.data.rule_name) this.statsRuleName = d.data.rule_name
+	          if (typeof StatsCharts !== 'undefined' && this.view === 'stats') StatsCharts.render(d.data)
+	        }
+	      } catch {
+	        // Keep the last successfully loaded snapshot on transient failures.
+	      } finally {
+	        this._statsInFlight = false
+	      }
+	    },
+
+	    // ── 实时统计推送 SSE | live stats stream ──
+	    connectStatsStream() {
+	      if (typeof EventSource === 'undefined') return
+	      if (this._statsStream) {
+	        this._statsStream.close()
+	        this._statsStream = null
+	      }
+	      const es = new EventSource('/api/stats/stream')
+	      this._statsStream = es
+	      es.addEventListener('ready', () => { this.sseConnected = true })
+	      es.addEventListener('stats', (ev) => {
+	        this.sseConnected = true
+	        let sample = null
+	        try { sample = JSON.parse(ev.data) } catch { return }
+	        if (sample) this.applyLiveSample(sample)
+	      })
+	      es.onerror = () => {
+	        this.sseConnected = false
+	        try { es.close() } catch {}
+	        if (this._statsStream !== es) return
+	        this._statsStream = null
+	        if (this._statsRetryTimer) clearTimeout(this._statsRetryTimer)
+	        this._statsRetryTimer = setTimeout(() => this.connectStatsStream(), 5000)
+	      }
+	    },
+
+	    // 将一次采样增量合并进当前图表数据，避免额外请求
+	    applyLiveSample(sample) {
+	      const d = this.statsData
+	      if (!d || this.view !== 'stats') return
+	      const delta = { bytes_in: 0, bytes_out: 0, conns: 0, active_conns: 0 }
+	      let matched = null
+	      if (this.statsRuleId) {
+	        matched = (sample.rules || []).find(x => x.id === this.statsRuleId) || null
+	        if (!matched) return
+	        delta.bytes_in = Number(matched.bytes_in) || 0
+	        delta.bytes_out = Number(matched.bytes_out) || 0
+	        delta.conns = Number(matched.conns) || 0
+	        delta.active_conns = Number(matched.active_conns) || 0
+	      } else {
+	        delta.bytes_in = Number(sample.bytes_in) || 0
+	        delta.bytes_out = Number(sample.bytes_out) || 0
+	        delta.conns = Number(sample.conns) || 0
+	        delta.active_conns = Number(sample.active_conns) || 0
+	      }
+
+	      if (d.summary) {
+	        d.summary.bytes_in = (Number(d.summary.bytes_in) || 0) + delta.bytes_in
+	        d.summary.bytes_out = (Number(d.summary.bytes_out) || 0) + delta.bytes_out
+	        d.summary.total_bytes = d.summary.bytes_in + d.summary.bytes_out
+	        d.summary.conns = (Number(d.summary.conns) || 0) + delta.conns
+	        d.summary.active_conns = delta.active_conns
+	      }
+	      if (d.cumulative) {
+	        d.cumulative.bytes_in = (Number(d.cumulative.bytes_in) || 0) + delta.bytes_in
+	        d.cumulative.bytes_out = (Number(d.cumulative.bytes_out) || 0) + delta.bytes_out
+	        d.cumulative.total_conns = (Number(d.cumulative.total_conns) || 0) + delta.conns
+	      }
+
+	      // 合并到采样时间所属的时间桶，保证图表末点实时增长
+	      const bucketSecs = Number(d.bucket_seconds) || 60
+	      const ts = new Date(sample.time || Date.now()).getTime()
+	      const bucketStart = Math.floor(ts / 1000 / bucketSecs) * bucketSecs * 1000
+	      d.series = d.series || []
+	      let last = d.series[d.series.length - 1]
+	      if (!last || new Date(last.time).getTime() !== bucketStart) {
+	        last = { time: new Date(bucketStart).toISOString(), bytes_in: 0, bytes_out: 0, conns: 0, active_conns: 0 }
+	        d.series.push(last)
+	        if (d.series.length > 2000) d.series.shift()
+	      }
+	      last.bytes_in = (Number(last.bytes_in) || 0) + delta.bytes_in
+	      last.bytes_out = (Number(last.bytes_out) || 0) + delta.bytes_out
+	      last.conns = (Number(last.conns) || 0) + delta.conns
+	      last.active_conns = delta.active_conns
+
+	      const rules = d.rules || []
+	      const targets = this.statsRuleId
+	        ? rules.filter(x => x.id === this.statsRuleId)
+	        : rules.map(x => ({ id: x.id }))
+	      targets.forEach((entry) => {
+	        const src = this.statsRuleId ? delta : this.findRuleDelta(sample, entry.id)
+	        if (!src) return
+	        const rule = rules.find(x => x.id === entry.id)
+	        if (!rule) return
+	        rule.bytes_in = (Number(rule.bytes_in) || 0) + src.bytes_in
+	        rule.bytes_out = (Number(rule.bytes_out) || 0) + src.bytes_out
+	        rule.total_bytes = rule.bytes_in + rule.bytes_out
+	        rule.total_conns = (Number(rule.total_conns) || 0) + src.conns
+	        rule.active_conns = Number(src.active_conns) || 0
+	      })
+
+	      if (typeof StatsCharts !== 'undefined') StatsCharts.render(d)
+	    },
+
+	    findRuleDelta(sample, id) {
+	      const hit = (sample.rules || []).find(x => x.id === id)
+	      if (!hit) return null
+	      return {
+	        bytes_in: Number(hit.bytes_in) || 0,
+	        bytes_out: Number(hit.bytes_out) || 0,
+	        conns: Number(hit.conns) || 0,
+	        active_conns: Number(hit.active_conns) || 0
+	      }
+	    },
+
+	    showRuleStats(r) {
+	      if (!r) return
+	      this.statsRuleId = r.id
+	      this.statsRuleName = r.name || ''
+	      this.view = 'stats'
+	      this.loadStatsHistory()
+	    },
+
+	    clearRuleStatsFilter() {
+	      if (!this.statsRuleId) return
+	      this.statsRuleId = ''
+	      this.statsRuleName = ''
+	      this.loadStatsHistory()
+	    },
+
+	    exportStatsCsv() {
+	      let url = '/api/stats/export?range=' + encodeURIComponent(this.statsRange)
+	      if (this.statsRuleId) url += '&rule_id=' + encodeURIComponent(this.statsRuleId)
+	      window.location.href = url
+	    },
+
+	    exportRules() {
+	      window.location.href = '/api/rules/export'
+	    },
+
+	    triggerRuleImport() {
+	      const input = document.getElementById('ruleImportFile')
+	      if (input) input.click()
+	    },
+
+	    async importRules(event) {
+	      const input = event?.target
+	      const file = input?.files && input.files[0]
+	      if (!file) return
+	      try {
+	        const text = await file.text()
+	        let payload = null
+	        try { payload = JSON.parse(text) } catch {
+	          showToast('danger', _t('导入失败：文件不是有效的 JSON', 'Import failed: invalid JSON file'))
+	          return
+	        }
+	        const rules = Array.isArray(payload) ? payload : payload.rules
+	        if (!Array.isArray(rules)) {
+	          showToast('danger', _t('导入失败：文件中没有规则列表', 'Import failed: no rule list found'))
+	          return
+	        }
+	        const res = await fetch('/api/rules/import', {
+	          method: 'POST',
+	          headers: { 'Content-Type': 'application/json' },
+	          body: JSON.stringify({ version: payload.version || '1', rules })
+	        })
+	        const d = await res.json()
+	        if (d.success) {
+	          const r = d.data || {}
+	          showToast('success', _t(
+	            '导入完成：成功 ' + (r.imported || 0) + ' 条，跳过 ' + (r.skipped || 0) + ' 条',
+	            'Import finished: ' + (r.imported || 0) + ' imported, ' + (r.skipped || 0) + ' skipped'
+	          ))
+	          if (r.errors && r.errors.length) {
+	            showToast('warning', r.errors.slice(0, 3).join('; '))
+	          }
+	          await this.refresh()
+	          if (this.view === 'stats') this.loadStatsHistory({ background: true })
+	        } else {
+	          showToast('danger', d.message || _t('导入失败', 'Import failed'))
+	        }
+	      } catch (e) {
+	        showToast('danger', _t('导入失败', 'Import failed') + ': ' + e.message)
+	      } finally {
+	        if (input) input.value = ''
+	      }
+	    },
+
+	    downloadDB() {
+	      showToast('info', _t('正在生成数据库备份…', 'Preparing database backup…'))
+	      window.location.href = '/api/backup/db'
+	    },
+
+	    updateDocumentTitle() {
+	      document.title = this.lang === 'en' ? 'Port Forward' : '端口转发管理'
+	    },
+
 	    async refresh(options = {}) {
 	      const background = !!options.background
 	      if (background && document.hidden) return
@@ -843,6 +1243,8 @@ function portForwardApp() {
 	          if (d.success && d.data) {
 	            this.rules = d.data.rules || []
 	            this.stats = d.data.stats || {}
+	            if (d.data.cumulative) this.dashCumulative = d.data.cumulative
+	            this.ruleCumulative = d.data.rule_cumulative || {}
 	          }
 	        }
       } finally {
@@ -1167,6 +1569,7 @@ function portForwardApp() {
       _currentLang = next
       document.documentElement.lang = next
       try { localStorage.setItem('app_lang', next) } catch {}
+      this.updateDocumentTitle()
     },
 
     t(zh, en) { return this.lang === 'en' ? en : zh },
@@ -1186,9 +1589,11 @@ function portForwardApp() {
     },
 
     statusLabel(s) {
-      const m = _isEn()
-        ? { active:'Running', inactive:'Stopped', error:'Error' }
-        : { active:'运行中', inactive:'已停止', error:'错误' }
+      const m = {
+        active: this.t('运行中','Running'),
+        inactive: this.t('已停止','Stopped'),
+        error: this.t('错误','Error')
+      }
       return m[s] || s
     },
 

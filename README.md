@@ -256,6 +256,22 @@ gc:
   strategy: standard        # GC 策略 | GC strategy: standard | aggressive | conservative
   memory_threshold_mb: 100  # 内存阈值 (MB) | Memory threshold (MB)
   enable_monitoring: true
+
+stats:
+  sample_interval_seconds: 10        # 采样间隔 (秒) | Sampling interval (seconds)
+  ten_second_retention_minutes: 180  # 10 秒粒度保留 (分钟) | 10s granularity retention (minutes)
+  minute_retention_days: 8           # 分钟粒度保留 (天) | Minute granularity retention (days)
+  hour_retention_days: 91            # 小时粒度保留 (天) | Hour granularity retention (days)
+  day_retention_days: 366            # 天粒度保留 (天) | Day granularity retention (days)
+
+alerts:                     # 阈值告警，默认关闭 | Threshold alerts, disabled by default
+  enabled: false
+  interval_seconds: 30      # 检查间隔 (秒) | Check interval (seconds)
+  cooldown_seconds: 300     # 同类告警冷却 (秒) | Cooldown per alert type (seconds)
+  error_rules_threshold: 0  # 错误规则数阈值 (0 = 关闭) | Error rules threshold (0 = off)
+  active_connections_threshold: 0  # 活跃连接阈值 (0 = 关闭) | Active connection threshold (0 = off)
+  traffic_rate_mb_threshold: 0     # 流量速率阈值 MB/s (0 = 关闭) | Traffic rate threshold MB/s (0 = off)
+  webhook_url: ""           # 告警推送地址 | Webhook URL
 ```
 
 ## 🩺 运行诊断 | Diagnostics

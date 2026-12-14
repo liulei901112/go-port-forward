@@ -16,6 +16,8 @@ type AppConfig struct {
 	Log     LogConfig     `mapstructure:"log"`
 	Forward ForwardConfig `mapstructure:"forward"`
 	Pool    PoolConfig    `mapstructure:"pool"`
+	Stats   StatsConfig   `mapstructure:"stats"`
+	Alerts  AlertsConfig  `mapstructure:"alerts"`
 }
 
 // WebConfig holds web server configuration.
@@ -64,6 +66,71 @@ type PoolConfig struct {
 	PreAlloc bool `mapstructure:"pre_alloc"` // pre-allocate goroutine pool
 }
 
+// StatsConfig holds traffic statistics sampling and retention settings.
+type StatsConfig struct {
+	SampleIntervalSeconds     int `mapstructure:"sample_interval_seconds"`
+	TenSecondRetentionMinutes int `mapstructure:"ten_second_retention_minutes"`
+	MinuteRetentionDays       int `mapstructure:"minute_retention_days"`
+	HourRetentionDays         int `mapstructure:"hour_retention_days"`
+	DayRetentionDays          int `mapstructure:"day_retention_days"`
+}
+
+// AlertsConfig holds optional threshold-based webhook alerts.
+type AlertsConfig struct {
+	Enabled                    bool   `mapstructure:"enabled"`
+	IntervalSeconds            int    `mapstructure:"interval_seconds"`
+	CooldownSeconds            int    `mapstructure:"cooldown_seconds"`
+	ErrorRulesThreshold        int    `mapstructure:"error_rules_threshold"`
+	ActiveConnectionsThreshold int    `mapstructure:"active_connections_threshold"`
+	TrafficRateMBThreshold     int    `mapstructure:"traffic_rate_mb_threshold"`
+	WebhookURL                 string `mapstructure:"webhook_url"`
+}
+
+func (c *StatsConfig) normalize() {
+	if c.SampleIntervalSeconds <= 0 {
+		c.SampleIntervalSeconds = 10
+	}
+	if c.TenSecondRetentionMinutes <= 0 {
+		c.TenSecondRetentionMinutes = 180
+	}
+	if c.TenSecondRetentionMinutes < 10 {
+		c.TenSecondRetentionMinutes = 10
+	}
+	if c.MinuteRetentionDays <= 0 {
+		c.MinuteRetentionDays = 8
+	}
+	if c.HourRetentionDays <= 0 {
+		c.HourRetentionDays = 91
+	}
+	if c.DayRetentionDays <= 0 {
+		c.DayRetentionDays = 366
+	}
+	if c.HourRetentionDays < c.MinuteRetentionDays {
+		c.HourRetentionDays = c.MinuteRetentionDays
+	}
+	if c.DayRetentionDays < c.HourRetentionDays {
+		c.DayRetentionDays = c.HourRetentionDays
+	}
+}
+
+func (c *AlertsConfig) normalize() {
+	if c.IntervalSeconds <= 0 {
+		c.IntervalSeconds = 30
+	}
+	if c.CooldownSeconds <= 0 {
+		c.CooldownSeconds = 300
+	}
+	if c.ErrorRulesThreshold < 0 {
+		c.ErrorRulesThreshold = 0
+	}
+	if c.ActiveConnectionsThreshold < 0 {
+		c.ActiveConnectionsThreshold = 0
+	}
+	if c.TrafficRateMBThreshold < 0 {
+		c.TrafficRateMBThreshold = 0
+	}
+}
+
 var global *AppConfig
 
 // Load reads configuration from disk, writing defaults on first run.
@@ -97,6 +164,8 @@ func Load(configPath string) (*AppConfig, error) {
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, err
 	}
+	cfg.Stats.normalize()
+	cfg.Alerts.normalize()
 
 	_ = os.MkdirAll(filepath.Dir(cfg.Storage.Path), 0o755)
 	_ = os.MkdirAll(filepath.Dir(cfg.Log.Path), 0o755)
@@ -134,6 +203,22 @@ func setDefaults(v *viper.Viper) {
 	// Pool defaults
 	v.SetDefault("pool.size", 10000)
 	v.SetDefault("pool.pre_alloc", true)
+
+	// Statistics defaults
+	v.SetDefault("stats.sample_interval_seconds", 10)
+	v.SetDefault("stats.ten_second_retention_minutes", 180)
+	v.SetDefault("stats.minute_retention_days", 8)
+	v.SetDefault("stats.hour_retention_days", 91)
+	v.SetDefault("stats.day_retention_days", 366)
+
+	// Alert defaults (disabled until configured)
+	v.SetDefault("alerts.enabled", false)
+	v.SetDefault("alerts.interval_seconds", 30)
+	v.SetDefault("alerts.cooldown_seconds", 300)
+	v.SetDefault("alerts.error_rules_threshold", 0)
+	v.SetDefault("alerts.active_connections_threshold", 0)
+	v.SetDefault("alerts.traffic_rate_mb_threshold", 0)
+	v.SetDefault("alerts.webhook_url", "")
 }
 
 func writeDefaults(v *viper.Viper, configPath string) error {

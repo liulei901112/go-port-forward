@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go-port-forward/internal/config"
@@ -42,11 +43,33 @@ type Manager struct {
 	cfg             config.ForwardConfig
 	opsMu           sync.Mutex
 	mu              sync.RWMutex
+
+	statsTotals    models.StatsTotalsSnapshot
+	statsBaselines map[string]statsCounters
+	statsMu        sync.Mutex
+	statsSampleMu  sync.Mutex
+	statsStop      chan struct{}
+	statsStopOnce  sync.Once
+
+	statsInterval      time.Duration
+	statsWriteFailures atomic.Int64
+	statsLastSampleAt  atomic.Int64
+	statsSubMu         sync.Mutex
+	statsSubs          map[chan models.StatsSample]struct{}
+	statsSubDrops      atomic.Int64
+
+	alertOptions    AlertOptions
+	alertStop       chan struct{}
+	alertStopOnce   sync.Once
+	alertMu         sync.Mutex
+	alertLastAt     map[string]time.Time
+	alertLastTotals models.StatsTotals
+	alertLastAtTime time.Time
 }
 
 // NewManager creates a Manager and loads existing rules from storage.
 // The goroutine pool is managed globally via pkg/pool.
-func NewManager(store storage.Store, cfg config.ForwardConfig) (*Manager, error) {
+func NewManager(store storage.Store, cfg config.ForwardConfig, options ...ManagerOptions) (*Manager, error) {
 	// Ensure global goroutine pool is initialized (lazy init if not done yet).
 	poolSize := cfg.PoolSize
 	if poolSize <= 0 {
@@ -55,6 +78,12 @@ func NewManager(store storage.Store, cfg config.ForwardConfig) (*Manager, error)
 	if err := pool.InitGoroutinePool(poolSize, true); err != nil {
 		return nil, err
 	}
+
+	opts := ManagerOptions{}
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	opts = opts.normalized()
 
 	m := &Manager{
 		store:           store,
@@ -67,6 +96,13 @@ func NewManager(store storage.Store, cfg config.ForwardConfig) (*Manager, error)
 		errorCounts:     make(map[string]int64),
 		statuses:        make(map[string]models.RuleStatus),
 		statusChangedAt: make(map[string]time.Time),
+		statsBaselines:  make(map[string]statsCounters),
+		statsStop:       make(chan struct{}),
+		statsInterval:   opts.StatsSampleInterval,
+		statsSubs:       make(map[chan models.StatsSample]struct{}),
+		alertOptions:    opts.Alerts,
+		alertStop:       make(chan struct{}),
+		alertLastAt:     make(map[string]time.Time),
 	}
 
 	// Start all enabled rules persisted from a previous run.
@@ -74,8 +110,20 @@ func NewManager(store storage.Store, cfg config.ForwardConfig) (*Manager, error)
 	if err != nil {
 		return nil, err
 	}
+	if err := m.loadStats(); err != nil {
+		return nil, err
+	}
 	for _, r := range rules {
 		m.rules[r.ID] = cloneRule(r)
+		// Backward compatibility: older databases may only have counters on the
+		// rule record. Seed the stats totals bucket from them once.
+		existing := m.statsTotals.Rules[r.ID]
+		if existing.BytesIn == 0 && existing.BytesOut == 0 && existing.Conns == 0 &&
+			(r.BytesIn != 0 || r.BytesOut != 0 || r.TotalConns != 0) {
+			m.statsTotals.Rules[r.ID] = models.StatsTotals{
+				BytesIn: r.BytesIn, BytesOut: r.BytesOut, Conns: r.TotalConns,
+			}
+		}
 		if r.Enabled {
 			if e2 := m.startForwarders(r); e2 != nil {
 				logger.S.Warnw("failed to start rule on boot", "rule", r.Name, "err", e2)
@@ -87,6 +135,8 @@ func NewManager(store storage.Store, cfg config.ForwardConfig) (*Manager, error)
 			m.recordRuleStatus(r.ID, models.StatusInactive, statusAnchorTime(r))
 		}
 	}
+	m.startStatsLoop()
+	m.startAlertLoop()
 	return m, nil
 }
 
@@ -210,8 +260,15 @@ func (m *Manager) DeleteRule(id string) error {
 	if err := m.store.DeleteRule(id); err != nil {
 		return err
 	}
+	if err := m.store.DeleteRuleStats(id); err != nil {
+		logger.S.Warnw("failed to delete persisted rule stats", "rule", id, "err", err)
+	}
 	m.stopForwarders(id)
 	m.mu.Lock()
+	m.statsMu.Lock()
+	delete(m.statsTotals.Rules, id)
+	delete(m.statsBaselines, id)
+	m.statsMu.Unlock()
 	delete(m.rules, id)
 	delete(m.errors, id)
 	delete(m.lastErrors, id)
@@ -529,9 +586,12 @@ func buildStats(rules []*models.ForwardRule) *models.Stats {
 	return s
 }
 
-// Shutdown stops all active forwarders.
+// Shutdown flushes pending stats and stops all active forwarders.
 // The global goroutine pool is released separately in main shutdown.
 func (m *Manager) Shutdown() {
+	m.flushStats()
+	m.stopStatsLoop()
+	m.stopAlertLoop()
 	m.mu.Lock()
 	for id := range m.active {
 		m.stopForwardersLocked(id)
@@ -596,6 +656,7 @@ func (m *Manager) startForwarders(r *models.ForwardRule) error {
 	}
 	m.mu.Lock()
 	m.active[r.ID] = e
+	m.resetStatsBaselineLocked(r.ID)
 	m.mu.Unlock()
 	return nil
 }
@@ -618,6 +679,7 @@ func (m *Manager) stopForwardersLocked(id string) {
 		e.udp.Stop()
 	}
 	delete(m.active, id)
+	m.resetStatsBaselineLocked(id)
 }
 
 func mergeStats(e *entry) (bytesIn, bytesOut, active, total int64) {
@@ -676,19 +738,29 @@ func (m *Manager) ruleClonesLocked() []*models.ForwardRule {
 }
 
 func (m *Manager) applyRuntimeStateLocked(r *models.ForwardRule) {
+	m.statsMu.Lock()
+	totals := m.statsTotals.Rules[r.ID]
+	baseline := m.statsBaselines[r.ID]
+	m.statsMu.Unlock()
+
+	var liveIn, liveOut, active, liveTotal int64
 	if e, ok := m.active[r.ID]; ok {
 		r.Status = models.StatusActive
 		r.ErrorMsg = ""
-		r.BytesIn, r.BytesOut, r.ActiveConns, r.TotalConns = mergeStats(e)
-		return
-	}
-	if r.Enabled {
+		liveIn, liveOut, active, liveTotal = mergeStats(e)
+		r.ActiveConns = active
+	} else if r.Enabled {
+		// Keep the last known value for inactive/error rules; cached rule data
+		// carries it and there is no live forwarder to replace it.
 		r.Status = models.StatusError
 		r.ErrorMsg = m.errors[r.ID]
-		return
+	} else {
+		r.Status = models.StatusInactive
+		r.ErrorMsg = ""
 	}
-	r.Status = models.StatusInactive
-	r.ErrorMsg = ""
+	r.BytesIn = totals.BytesIn + nonNegativeDelta(liveIn, baseline.bytesIn)
+	r.BytesOut = totals.BytesOut + nonNegativeDelta(liveOut, baseline.bytesOut)
+	r.TotalConns = totals.Conns + nonNegativeDelta(liveTotal, baseline.conns)
 }
 
 func (m *Manager) decorateRule(r *models.ForwardRule) *models.ForwardRule {

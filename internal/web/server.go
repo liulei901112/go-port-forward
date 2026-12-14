@@ -262,6 +262,14 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/dashboard", h.dashboard)
 	mux.HandleFunc("GET /api/diagnostics", h.diagnostics)
 	mux.HandleFunc("GET /api/stats", h.globalStats)
+	mux.HandleFunc("GET /api/stats/history", h.statsHistory)
+	mux.HandleFunc("GET /api/stats/export", h.statsExport)
+	mux.HandleFunc("GET /api/stats/stream", h.statsStream)
+	mux.HandleFunc("GET /api/alerts/status", h.alertsStatus)
+	mux.HandleFunc("GET /api/rules/export", h.exportRules)
+	mux.HandleFunc("POST /api/rules/import", h.importRules)
+	mux.HandleFunc("GET /api/backup/db", h.backupDB)
+	mux.HandleFunc("GET /metrics", h.metrics)
 
 	// WSL
 	mux.HandleFunc("GET /api/wsl/capability", h.wslCapability)

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go-port-forward/internal/config"
 	"go-port-forward/internal/firewall"
@@ -345,4 +346,157 @@ func (f *fakeFirewall) DeleteRule(r firewall.Rule) error {
 
 func (f *fakeFirewall) RuleExists(firewall.Rule) (bool, error) {
 	return false, nil
+}
+
+func TestStatsHistoryRejectsUnknownRange(t *testing.T) {
+	h, cleanup := newTestHandler(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats/history?range=10d", nil)
+	rec := httptest.NewRecorder()
+	h.statsHistory(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStatsHistoryReturnsSeriesSummaryAndCumulative(t *testing.T) {
+	logger.L = zap.NewNop()
+	logger.S = logger.L.Sugar()
+
+	store, err := storage.Open(filepath.Join(t.TempDir(), "stats.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	rule := &models.ForwardRule{
+		ID: "stats-rule", Name: "stats-rule", ListenAddr: "127.0.0.1",
+		ListenPort: freePort(t), Protocol: models.ProtocolTCP,
+		TargetAddr: "127.0.0.1", TargetPort: freePort(t), Enabled: false,
+	}
+	if err := store.SaveRule(rule); err != nil {
+		t.Fatalf("save rule: %v", err)
+	}
+	if err := store.RecordStats(models.StatsSample{
+		Time: time.Now(), BytesIn: 60, BytesOut: 120, Conns: 2, ActiveConns: 3,
+		Rules: []models.RuleStatsDelta{{ID: rule.ID, Name: rule.Name, BytesIn: 60, BytesOut: 120, Conns: 2}},
+	}); err != nil {
+		t.Fatalf("record stats: %v", err)
+	}
+	mgr, err := forward.NewManager(store, config.ForwardConfig{DialTimeout: 1, UDPTimeout: 30, BufferSize: 4096, PoolSize: 8})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Shutdown()
+	h := &handler{mgr: mgr}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats/history?range=7d", nil)
+	rec := httptest.NewRecorder()
+	h.statsHistory(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	for _, needle := range []string{`"series"`, `"summary"`, `"cumulative"`, `"stats-rule"`, `"bytes_in":60`} {
+		if !strings.Contains(rec.Body.String(), needle) {
+			t.Fatalf("stats history payload missing %s: %s", needle, rec.Body.String())
+		}
+	}
+}
+
+func TestGlobalStatsEndpointStillReturnsCumulativeStats(t *testing.T) {
+	h, cleanup := newTestHandler(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	rec := httptest.NewRecorder()
+	h.globalStats(rec, req)
+
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"total_conns"`) {
+		t.Fatalf("legacy stats endpoint changed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStatsHistoryRangeWindows(t *testing.T) {
+	h, cleanup := newTestHandler(t)
+	defer cleanup()
+
+	for _, tc := range []struct {
+		rangeParam string
+		bucket     string
+	}{
+		{"15m", "10"},
+		{"1h", "60"},
+		{"1d", "300"},
+		{"3d", "3600"},
+		{"7d", "3600"},
+		{"30d", "21600"},
+		{"90d", "86400"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/stats/history?range="+tc.rangeParam, nil)
+		rec := httptest.NewRecorder()
+		h.statsHistory(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("range=%s status = %d, body=%s", tc.rangeParam, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, `"range":"`+tc.rangeParam+`"`) {
+			t.Fatalf("range=%s payload range mismatch: %s", tc.rangeParam, body)
+		}
+		if !strings.Contains(body, `"bucket_seconds":`+tc.bucket) {
+			t.Fatalf("range=%s bucket_seconds != %s: %s", tc.rangeParam, tc.bucket, body)
+		}
+	}
+}
+
+func TestStatsHistoryRejectsUnsupportedRange(t *testing.T) {
+	h, cleanup := newTestHandler(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats/history?range=5m", nil)
+	rec := httptest.NewRecorder()
+	h.statsHistory(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDashboardIncludesPersistedCumulativeTotals(t *testing.T) {
+	logger.L = zap.NewNop()
+	logger.S = logger.L.Sugar()
+
+	store, err := storage.Open(filepath.Join(t.TempDir(), "dashboard.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	if err := store.RecordStats(models.StatsSample{
+		Time: time.Now(), BytesIn: 11, BytesOut: 22, Conns: 3,
+		Rules: []models.RuleStatsDelta{{ID: "r1", Name: "rule-1", BytesIn: 11, BytesOut: 22, Conns: 3}},
+	}); err != nil {
+		t.Fatalf("record stats: %v", err)
+	}
+
+	mgr, err := forward.NewManager(store, config.ForwardConfig{DialTimeout: 1, UDPTimeout: 30, BufferSize: 4096, PoolSize: 8})
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer mgr.Shutdown()
+	h := &handler{mgr: mgr}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	rec := httptest.NewRecorder()
+	h.dashboard(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, needle := range []string{`"cumulative"`, `"rule_cumulative"`, `"bytes_in":11`, `"bytes_out":22`} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("dashboard payload missing %s: %s", needle, body)
+		}
+	}
 }

@@ -126,14 +126,30 @@ func (a *application) Start() error {
 	logger.S.Infow("goroutine pool initialized", "size", poolSize, "preAlloc", cfg.Pool.PreAlloc)
 
 	// Storage
-	store, err := storage.Open(cfg.Storage.Path)
+	store, err := storage.OpenWithOptions(cfg.Storage.Path, storage.StatsOptions{
+		TenSecondRetention: time.Duration(cfg.Stats.TenSecondRetentionMinutes) * time.Minute,
+		MinuteRetention:    time.Duration(cfg.Stats.MinuteRetentionDays) * 24 * time.Hour,
+		HourRetention:      time.Duration(cfg.Stats.HourRetentionDays) * 24 * time.Hour,
+		DayRetention:       time.Duration(cfg.Stats.DayRetentionDays) * 24 * time.Hour,
+	})
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
 	a.store = store
 
 	// Forward manager
-	mgr, err := forward.NewManager(store, cfg.Forward)
+	mgr, err := forward.NewManager(store, cfg.Forward, forward.ManagerOptions{
+		StatsSampleInterval: time.Duration(cfg.Stats.SampleIntervalSeconds) * time.Second,
+		Alerts: forward.AlertOptions{
+			Enabled:                    cfg.Alerts.Enabled,
+			Interval:                   time.Duration(cfg.Alerts.IntervalSeconds) * time.Second,
+			Cooldown:                   time.Duration(cfg.Alerts.CooldownSeconds) * time.Second,
+			ErrorRulesThreshold:        cfg.Alerts.ErrorRulesThreshold,
+			ActiveConnectionsThreshold: cfg.Alerts.ActiveConnectionsThreshold,
+			TrafficRateMBThreshold:     cfg.Alerts.TrafficRateMBThreshold,
+			WebhookURL:                 cfg.Alerts.WebhookURL,
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("forward manager: %w", err)
 	}

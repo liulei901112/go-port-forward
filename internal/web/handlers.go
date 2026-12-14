@@ -23,8 +23,10 @@ type handler struct {
 }
 
 type dashboardResponse struct {
-	Stats *models.Stats         `json:"stats"`
-	Rules []*models.ForwardRule `json:"rules"`
+	Stats          *models.Stats                 `json:"stats"`
+	Rules          []*models.ForwardRule         `json:"rules"`
+	Cumulative     models.StatsTotals            `json:"cumulative"`
+	RuleCumulative map[string]models.StatsTotals `json:"rule_cumulative"`
 }
 
 // --- helpers ---
@@ -290,5 +292,11 @@ func (h *handler) dashboard(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ok(w, dashboardResponse{Rules: rules, Stats: stats})
+	totals := h.mgr.StatsTotalsSnapshot()
+	ok(w, dashboardResponse{
+		Rules:          rules,
+		Stats:          stats,
+		Cumulative:     totals.Global,
+		RuleCumulative: totals.Rules,
+	})
 }
